@@ -42,7 +42,7 @@ and the technical details. The most common cases are listed below.</p>
 <tr><td>Not Linked (Telegram Bot)</td><td>The recipient has not opened their Telegram link and pressed Start. Please send them the link from <b>Telegram Link</b>.</td></tr>
 <tr><td>Chat not found / blocked by the user</td><td>The chat id is incorrect, or the recipient has blocked the bot. They must unblock it and press Start again.</td></tr>
 <tr><td>Unauthorized (Telegram)</td><td>The bot token is invalid. Please copy it again from @BotFather.</td></tr>
-<tr><td>Session expired (User Account)</td><td>Please log in again: <b>Send Code</b>, then <b>Verify &amp; Login</b>.</td></tr>
+<tr><td>Session expired (User Account)</td><td>Please log in again: <b>Login with QR</b>, or <b>Send Code</b> then <b>Verify &amp; Login</b>.</td></tr>
 <tr><td>No message is sent automatically</td><td>Please verify that the channel is enabled, the notification is enabled, its conditions are met, and the scheduler is running (<code>bench doctor</code>).</td></tr>
 </table>
 <p>After resolving the issue, open the failed entry in <b>Hub Message Log</b> and click <b>Retry</b>.</p>
@@ -579,12 +579,57 @@ frappe.ui.form.on("Hub Group", {
 	},
 });
 
+// Login with QR: a background job holds the Telegram connection, the dialog polls its progress
+function qr_login(frm) {
+	const api = "telegram_connector.qr_login.";
+	let timer = null;
+	let closed = false;
+	let polls = 0;
+	const dialog = new frappe.ui.Dialog({ title: __("Login with QR"), fields: [{ fieldtype: "HTML", fieldname: "body" }] });
+	const body = dialog.get_field("body").$wrapper;
+	const show = (html) => body.html(`<div class="text-center">${html}</div>`);
+	const steps = __("Open Telegram on your phone: Settings → Devices → Link Desktop Device, then scan this code.");
+
+	const poll = () => frappe.call({ method: api + "status", type: "GET" }).then((r) => {
+		if (closed) return;
+		const s = r.message || {};
+		polls += 1;
+		if (s.status === "waiting") {
+			show(`<div>${s.svg}</div><p class="text-muted">${steps}</p>`);
+		} else if (s.status === "done") {
+			closed = true;
+			dialog.hide();
+			frappe.msgprint({ title: __("Login Successful"), indicator: "green",
+				message: __("The Telegram account {0} is now connected.", [frappe.utils.escape_html(s.message).bold()]) });
+			frm.reload_doc();
+			return;
+		} else if (s.status === "error" || !s.status) {
+			show(`<p class="text-danger">${frappe.utils.escape_html(s.message || __("The request expired. Please try again."))}</p>`);
+			return;
+		} else if (polls > 15) {
+			show(`<p class="text-muted">${__("Still waiting for a background worker. Please check that background jobs are running.")}</p>`);
+		}
+		timer = setTimeout(poll, 2000);
+	});
+
+	dialog.onhide = () => {
+		if (closed) return;
+		closed = true;
+		clearTimeout(timer);
+		frappe.call({ method: api + "cancel" });
+	};
+	show(`<p class="text-muted">${__("Preparing the QR code...")}</p>`);
+	dialog.show();
+	frappe.call({ method: api + "start" }).then(poll, () => dialog.hide());
+}
+
 frappe.ui.form.on("Notification Hub", {
 	refresh: set_group_templates,
 	btn_test_connection: f => run(f, "test_connection"),
 	btn_set_webhook: f => run(f, "set_webhook"),
 	btn_send_code: f => run(f, "send_login_code"),
 	btn_verify: f => run(f, "verify_login_code"),
+	btn_qr_login: f => (f.is_dirty() ? f.save().then(() => qr_login(f)) : qr_login(f)),
 	btn_send_test: f => run(f, "send_test_message"),
 	btn_wa_check: f => run(f, "diagnose_whatsapp"),
 

@@ -334,9 +334,31 @@ async def _send_code(api_id, api_hash, phone):
     c = await _connect(api_id, api_hash, "")
     try:
         sent = await c.send_code_request(phone)
-        return c.session.save(), sent.phone_code_hash
+        return c.session.save(), sent.phone_code_hash, code_delivery(sent)
     finally:
         await c.disconnect()
+
+
+# Telegram's answer to a code request (class of ``sent.type``) -> where the code really went
+CODE_DELIVERY = {
+    "SentCodeTypeApp": "inside the Telegram app of this account, in the official <b>Telegram</b> chat. No SMS is sent",
+    "SentCodeTypeSms": "by SMS",
+    "SentCodeTypeCall": "by a phone call that reads the code",
+    "SentCodeTypeFlashCall": "by a flash call (the code is part of the caller's number)",
+    "SentCodeTypeMissedCall": "by a missed call (the code is the last digits of the caller's number)",
+    "SentCodeTypeEmailCode": "to the login email address of this account",
+    "SentCodeTypeFragmentSms": "to fragment.com (anonymous number)",
+    "SentCodeTypeFirebaseSms": "by an SMS that only the official mobile apps can request",
+    "SentCodeTypeSmsWord": "by SMS, as a word",
+    "SentCodeTypeSmsPhrase": "by SMS, as a phrase",
+    "SentCodeTypeSetUpEmailRequired": "nowhere: Telegram asks this account to set up a login email in the official app first",
+}
+
+
+def code_delivery(sent):
+    """Readable form of where Telegram says it sent the login code."""
+    name = type(getattr(sent, "type", None) or sent).__name__
+    return f"{CODE_DELIVERY.get(name, 'by a method this screen does not recognise')} ({name})"
 
 
 async def _verify(api_id, api_hash, session, phone, code, code_hash, pw):

@@ -282,6 +282,12 @@
    "label": "Verify & Login"
   },
   {
+   "description": "Log in without a code: scan once with the Telegram app and the account stays connected.",
+   "fieldname": "btn_qr_login",
+   "fieldtype": "Button",
+   "label": "Login with QR"
+  },
+  {
    "fieldname": "account_status",
    "fieldtype": "Data",
    "label": "Account Status",

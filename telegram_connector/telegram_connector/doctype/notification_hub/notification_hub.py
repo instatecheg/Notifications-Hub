@@ -29,6 +29,33 @@ def _run(coro):
         frappe.throw(f"Telegram returned an error: {type(e).__name__}: {esc(e)}", title="Telegram Error")
 
 
+# Telegram error (exception class) -> what it means for the person pressing Send Code
+CODE_PROBLEMS = {
+    "PhoneNumberInvalidError": "The phone number is not valid. Check the digits and the country code.",
+    "PhoneNumberBannedError": "Telegram has banned this phone number.",
+    "PhoneNumberFloodError": "Too many codes were requested for this number. Wait some hours before trying again.",
+    "FloodWaitError": "Telegram has temporarily blocked new requests. Wait for the time shown in the technical details.",
+    "ApiIdInvalidError": "The api_id / api_hash pair is wrong. Copy both again from my.telegram.org.",
+    "ApiIdPublishedFloodError": "This api_id is blocked by Telegram. Create your own at my.telegram.org.",
+    "SendCodeUnavailableError": "Telegram has no other way left to send a code to this number right now. Wait before retrying.",
+}
+
+
+def _code_problem(e):
+    if isinstance(e, frappe.ValidationError):
+        return frappe.utils.strip_html(str(e))  # missing phone, api_id or api_hash
+    if isinstance(e, (OSError, TimeoutError)):  # includes ConnectionError
+        return "This server could not connect to Telegram. Check its internet connection or firewall."
+    return CODE_PROBLEMS.get(type(e).__name__, "Telegram refused the request. See the technical details.")
+
+
+def _log_code_request(hub, phone, outcome, details):
+    """One Error Log entry per Send Code click. Never pass a traceback: its variables hold api_hash."""
+    frappe.log_error(title=f"Telegram login code {outcome}: {phone or 'no number'}",
+                     message=f"User: {frappe.session.user}\nNumber: {phone or '-'}\napi_id: {hub.api_id or '-'}\n{details}")
+    frappe.db.commit()  # a failed request is rolled back, which would drop the log
+
+
 def _set(field, value):
     frappe.db.set_single_value(DT, field, value)
 
@@ -271,17 +298,29 @@ class NotificationHub(Document):
     def send_login_code(self):
         frappe.only_for("System Manager")
         phone = sender.normalize_phone(self.login_phone, self.default_country_code)
-        if not phone:
-            frappe.throw("Please enter the phone number of the Telegram account in the Login Phone field.",
-                         title="Phone Number Required")
-        a, h = sender._creds(self)
-        sess, code_hash = _run(sender._send_code(a, h, phone))
+        try:
+            if not phone:
+                frappe.throw("Please enter the phone number of the Telegram account in the Login Phone field.",
+                             title="Phone Number Required")
+            a, h = sender._creds(self)
+            sess, code_hash, delivery = sender.run_async(sender._send_code(a, h, phone))
+        except Exception as e:
+            reason = _code_problem(e)
+            _log_code_request(self, phone, "NOT sent",
+                              f"Problem: {reason}\nTechnical details: {type(e).__name__}: {e}")
+            frappe.throw(f"{esc(reason)}<br><br>{type(e).__name__}: {esc(e)}", title="Code Not Sent")
         # Keep the temporary state in the cache, not in the Single doctype,
         # because saving the form rewrites the Single values and loses the hash
         _cache().set_value(_tmp_key(), {"sess": sess, "hash": code_hash}, expires_in_sec=600)
-        return result("Verification Code Sent",
-                      "A verification code has been sent to the Telegram app of this account. "
-                      "Please enter it in the Login Code field and click Verify &amp; Login within 10 minutes.", "blue")
+        where = frappe.utils.strip_html(delivery)
+        _log_code_request(self, phone, "sent",
+                          f"Telegram accepted the request and says the code was sent {where}.\n"
+                          "Telegram does not confirm that it arrived. If it did not, the request left this server "
+                          "correctly and the delivery was stopped on Telegram's side: use Login with QR.")
+        return result("Verification Code Requested",
+                      f"Number: <b>{esc(phone)}</b><br>Telegram says the code was sent {delivery}.<br><br>"
+                      "Please enter it in the Login Code field and click Verify &amp; Login within 10 minutes. "
+                      "If nothing arrives, do not keep requesting codes; use <b>Login with QR</b> instead.", "blue")
 
     @frappe.whitelist()
     def verify_login_code(self):
