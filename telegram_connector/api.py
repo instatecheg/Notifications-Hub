@@ -117,3 +117,45 @@ def notify_customer(doctype, name, channel=None):
             st, err = frappe.db.get_value("Hub Message Log", log, ["status", "error"])
             results.append({"channel": ch, "status": st, "error": err, "log": log})
     return {"results": results}
+
+
+@frappe.whitelist(methods=["POST"])
+def send_group_message(reference_doctype, reference_name, message, kind="Notification", app_page=None, app_query=None):
+    """Post a message about a document to the Telegram group (Notification Hub > Group Chat ID).
+
+    Made for Server Scripts, e.g.
+        frappe.call("telegram_connector.api.send_group_message", reference_doctype=doc.doctype,
+                    reference_name=doc.name, message="...", kind="Trip ended",
+                    app_page="trips", app_query="trip=" + doc.name)
+    Only the configured group can be reached, and only about a document the user can read. The message
+    is sent in the background once the current transaction is committed; it is logged in Hub Message
+    Log and in the document's Activity timeline. app_page / app_query add a link to the logistics app.
+    """
+    from telegram_connector import group_messages as gm
+
+    frappe.has_permission(reference_doctype, "read", reference_name, throw=True)
+    if not sender.channel_enabled(gm.CHANNEL):
+        return "disabled"
+    chat_id = gm.group_id()
+    if not chat_id:
+        frappe.get_doc(reference_doctype, reference_name).add_comment(
+            "Info",
+            f"⚠️ <b>{frappe.utils.escape_html(kind)}</b> not sent via <b>{gm.CHANNEL}</b>: "
+            "no Group Chat ID is set in Notification Hub.",
+        )
+        return "no group"
+    text = str(message or "").strip()
+    if app_page:
+        text += f"\n\n{gm.app_link(app_page, app_query)}"
+    frappe.enqueue(
+        "telegram_connector.group_messages.send_to_group",
+        queue="short",
+        enqueue_after_commit=True,
+        doctype=reference_doctype,
+        name=reference_name,
+        chat_id=chat_id,
+        text=text[:4096],
+        kind=kind,
+        sent_by=frappe.session.user,
+    )
+    return "queued"
